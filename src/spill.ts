@@ -10,7 +10,8 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const DEFAULT_CAPTURE_MAX_BYTES = 256 * 1024;
+// Matches Pi's bash structured-output cap; affected-tests JSON often passes 256 KiB even in small repos.
+export const DEFAULT_CAPTURE_MAX_BYTES = 1024 * 1024;
 
 export interface CaptureFileSystem {
   open(path: PathLike, flags: string, mode?: number): number;

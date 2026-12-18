@@ -112,7 +112,10 @@ test("formatCymbalBatch applies one final bounded JSON envelope", async () => {
 
   const result = await formatCymbalBatch({ items, format: "json", maxBytes: 700, maxLines: 20 });
   const payload = JSON.parse(result.content[0].text);
-  assert.equal(payload.status, "partial");
+  // Only the visible view is cut, so both successful targets keep the batch status ok.
+  assert.equal(payload.status, "ok");
+  assert.equal(result.details.status, "ok");
+  assert.equal(result.details.truncated, true);
   assert.equal(payload.error.code, "cymbal_json_output_limited");
   assert.ok(Buffer.byteLength(result.content[0].text) <= 700);
   assert.ok(result.details.fullOutputPath);
@@ -221,4 +224,88 @@ test("formatCymbalOutput carries structured recovery metadata", async () => {
   assert.equal(result.details.requestedTarget, "missing.ts");
   assert.deepEqual(result.details.suggestions, ["src/missing.ts"]);
   assert.deepEqual(result.details.diagnostics, ["Error: no requested symbol or file resolved"]);
+  assert.deepEqual(result.structuredContent, {
+    status: "not_found",
+    format: "agent",
+    command: "cymbal show missing.ts",
+    exitCode: 1,
+    truncated: false,
+    text: "No Cymbal target resolved for `missing.ts`.\n",
+    diagnostics: ["Error: no requested symbol or file resolved"],
+    suggestions: ["src/missing.ts"],
+  });
+});
+
+test("structured output keeps the full agent text when the model-facing text is truncated", async () => {
+  const text = `${"x".repeat(60_000)}\n`;
+  const result = await formatCymbalOutput({
+    result: { command: "cymbal show big", args: ["show", "big"], cwd: ".", stdout: text, stderr: "", code: 0 },
+    format: "agent",
+    maxBytes: 1024,
+  });
+  assert.equal(result.details.truncated, true);
+  assert.equal(result.structuredContent.status, "ok");
+  assert.equal(result.structuredContent.truncated, false);
+  assert.equal(result.structuredContent.text, text);
+  assert.equal(result.structuredContent.data, undefined);
+});
+
+test("structured output keeps complete parsed JSON when the visible envelope is limited", async () => {
+  const payload = { results: { items: Array.from({ length: 50 }, (_, index) => ({ index, body: "x".repeat(40) })) } };
+  const result = await formatCymbalOutput({
+    result: { command: "cymbal refs x --json", args: ["refs", "x", "--json"], cwd: ".", stdout: JSON.stringify(payload), stderr: "", code: 0 },
+    format: "json",
+    maxBytes: 600,
+  });
+  assert.equal(result.details.status, "ok");
+  assert.equal(result.details.truncated, true);
+  assert.equal(JSON.parse(result.content[0].text).status, "ok");
+  assert.equal(result.structuredContent.status, "ok");
+  assert.deepEqual(result.structuredContent.data, payload);
+  assert.equal(result.structuredContent.text, undefined);
+  assert.equal(result.structuredContent.error, undefined);
+});
+
+test("structured output reports malformed and capture-truncated JSON", async () => {
+  const malformed = await formatCymbalOutput({
+    result: { command: "cymbal search x --json", args: [], cwd: ".", stdout: "not json", stderr: "", code: 0 },
+    format: "json",
+  });
+  assert.equal(malformed.structuredContent.status, "error");
+  assert.equal(malformed.structuredContent.text, "not json");
+  assert.equal(malformed.structuredContent.error.code, "malformed_cymbal_json");
+
+  const truncated = await formatCymbalOutput({
+    result: { command: "cymbal search x --json", args: [], cwd: ".", stdout: "{\"res", stderr: "", code: 0, stdoutTruncated: true, stdoutPath: "/tmp/full.json" },
+    format: "json",
+  });
+  assert.equal(truncated.structuredContent.status, "partial");
+  assert.equal(truncated.structuredContent.truncated, true);
+  assert.equal(truncated.structuredContent.fullOutputPath, "/tmp/full.json");
+  assert.equal(truncated.structuredContent.error.code, "cymbal_json_truncated");
+});
+
+test("structured batch output carries per-target payloads", async () => {
+  const items = [
+    { target: "ok", result: { command: "cymbal show ok", args: [], cwd: ".", stdout: "{\"ok\":true}", stderr: "", code: 0 } },
+    { target: "big", result: { command: "cymbal show big", args: [], cwd: ".", stdout: "{", stderr: "", code: 0, stdoutTruncated: true, stdoutPath: "/tmp/big.json" } },
+  ];
+  const json = await formatCymbalBatch({ items, format: "json" });
+  assert.equal(json.structuredContent.status, "partial");
+  assert.equal(json.structuredContent.truncated, true);
+  assert.deepEqual(json.structuredContent.fullOutputPaths, ["/tmp/big.json"]);
+  assert.equal(json.structuredContent.fullOutputPath, undefined);
+  assert.deepEqual(json.structuredContent.data.results[0].payload, { ok: true });
+
+  const truncatedAgent = await formatCymbalBatch({
+    items: [items[0], { target: "big", result: { ...items[1].result, stdout: "partial text", stdoutPath: "/tmp/big.txt" } }],
+    format: "agent",
+  });
+  assert.equal(truncatedAgent.structuredContent.truncated, true);
+  assert.deepEqual(truncatedAgent.structuredContent.fullOutputPaths, ["/tmp/big.txt"]);
+
+  const agent = await formatCymbalBatch({ items: [items[0]], format: "agent" });
+  assert.equal(agent.structuredContent.truncated, false);
+  assert.equal(agent.structuredContent.fullOutputPaths, undefined);
+  assert.match(agent.structuredContent.text, /^## ok\n\n\{"ok":true\}$/);
 });

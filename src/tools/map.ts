@@ -12,11 +12,11 @@ export function registerMapTool(pi: ExtensionAPI): void {
   registerCymbalTool<MapArgs>(pi, {
     name: "cymbal_map",
     label: "Cymbal Map",
-    description: "Map Git repository structure or list indexed files with Cymbal using `cymbal ls`. Use names with an optional pattern and lang for the code inventory after index skip rules. Requires cwd to be inside a Git repository.",
+    description: "Map repository structure or list indexed files with Cymbal using `cymbal ls`. Use names with an optional pattern and lang for the code inventory after index skip rules. Requires cwd to be inside a Git repository or an indexed workspace.",
     parameters: MapParams,
     buildArgs: buildMapArgs,
     resolveRun: resolveMapRun,
-    promptSnippet: "cymbal_map: Repo overview or indexed file inventory (names: true) using Cymbal. Requires the current directory to be inside a Git repository.",
+    promptSnippet: "cymbal_map: Repo overview or indexed file inventory (names: true) using Cymbal. Requires a Git repository or an indexed workspace.",
     promptGuidelines: [
       "Use cymbal_map first when the relevant local repository area is unknown.",
       "Use cymbal_map with names: true and an optional pattern or lang to list indexed code files. Use find for exact filesystem globs or non-code files.",

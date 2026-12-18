@@ -1,7 +1,7 @@
 import { isAbsolute } from "node:path";
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { normalizePathArg, runCymbal, type RunCymbalResult } from "../cymbal.js";
-import { formatCymbalBatch, formatCymbalOutput, type CymbalBatchItem, type CymbalToolResult } from "../output.js";
+import { CymbalOutputSchema, formatCymbalBatch, formatCymbalOutput, type CymbalBatchItem, type CymbalToolResult } from "../output.js";
 import { buildShowArgs, ReadOnlyAnnotations, ShowParams, type ShowArgs } from "../params.js";
 import { cymbalToolRenderers } from "../render.js";
 import type { ToolContext } from "./common.js";
@@ -63,6 +63,8 @@ function validateJsonTargetScope(targets: string[], cwd: string): void {
   if (!absolutePaths.length) return;
 
   const repoRoots = absolutePaths.map((target) => findRepoRoot(target));
+  // Outside Git, Cymbal >= v0.19.0 resolves targets through the nearest indexed parent of cwd.
+  if (repoRoots.every((root) => !root) && !findRepoRoot(cwd)) return;
   const keys = new Set(repoRoots.filter((root): root is string => Boolean(root)).map((root) => repoRootKey(root)));
   if (keys.size > 1 || repoRoots.some((root) => !root)) {
     throw new Error("cymbal_show cannot combine cross-repo or no-repo JSON targets; split them into separate calls.");
@@ -126,6 +128,7 @@ export function registerShowTool(pi: ExtensionAPI): void {
       label: "Cymbal Show",
       description: "Read source by symbol, file, or file range with Cymbal using `cymbal show`.",
       parameters: ShowParams,
+      outputSchema: CymbalOutputSchema,
       promptSnippet: "cymbal_show: Read one or more symbols, files, or file ranges using Cymbal.",
       promptGuidelines: ["Use cymbal_show for targeted local reads by symbol or line range."],
       annotations: ReadOnlyAnnotations,

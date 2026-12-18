@@ -20,6 +20,7 @@ interface RenderResultOptions {
 }
 
 const MAX_COLLAPSED_ARGS = 4;
+const WARNING_STATUSES = ["not_found", "no_repo", "partial", "empty", "unsupported", "unavailable"];
 const MAX_VALUE_LENGTH = 80;
 
 function textComponent(lastComponent: unknown): Text {
@@ -76,13 +77,13 @@ function statusLabel(status: string | undefined, isError: boolean | undefined): 
 
 function statusIcon(status: string | undefined, isError: boolean | undefined): string {
   if (isError || status === "error") return "✗";
-  if (["not_found", "no_repo", "partial", "empty", "unsupported"].includes(status ?? "")) return "!";
+  if (WARNING_STATUSES.includes(status ?? "")) return "!";
   return "✓";
 }
 
 function resultColor(status: string | undefined, isError: boolean | undefined): string {
   if (isError || status === "error") return "error";
-  if (["not_found", "no_repo", "partial", "empty", "unsupported"].includes(status ?? "")) return "warning";
+  if (WARNING_STATUSES.includes(status ?? "")) return "warning";
   return "success";
 }
 

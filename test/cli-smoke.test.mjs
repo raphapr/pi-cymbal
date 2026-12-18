@@ -6,10 +6,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { ProcessError } from "../src/cymbal.ts";
 import { buildNudgePayload, parseNudgeResponse } from "../src/hooks.ts";
+import { registerAffectedTestsTool } from "../src/tools/affected-tests.ts";
 import { registerImpactTool } from "../src/tools/impact.ts";
 import { registerImplsTool } from "../src/tools/impls.ts";
+import { registerShowTool } from "../src/tools/show.ts";
 import { clearAvailabilityCache, registerOptionalTools } from "../src/tools/optional.ts";
 import {
+  buildAffectedTestsArgs,
   buildChangedArgs,
   buildContextArgs,
   buildDiffArgs,
@@ -31,10 +34,10 @@ const cymbal = process.env.CYMBAL_BIN ?? "cymbal";
 const required = process.env.REQUIRE_CYMBAL === "1";
 const version = spawnSync(cymbal, ["version"], { encoding: "utf8" });
 const available = version.status === 0;
-const exactVersion = available && version.stdout.split(/\r?\n/, 1)[0] === "cymbal v0.18.0";
+const exactVersion = available && version.stdout.split(/\r?\n/, 1)[0] === "cymbal v0.19.0";
 
 if (required && !exactVersion) {
-  throw new Error(`REQUIRE_CYMBAL=1 but ${cymbal} is not Cymbal v0.18.0: ${version.error?.message ?? version.stdout ?? version.stderr}`);
+  throw new Error(`REQUIRE_CYMBAL=1 but ${cymbal} is not Cymbal v0.19.0: ${version.error?.message ?? version.stdout ?? version.stderr}`);
 }
 
 function run(args, options = {}) {
@@ -56,14 +59,14 @@ function containsSymbol(value, name, relPath) {
   return Object.values(value).some((entry) => containsSymbol(entry, name, relPath));
 }
 
-test("pinned Cymbal version is v0.18.0", { skip: !exactVersion }, () => {
-  assert.equal(version.stdout.split(/\r?\n/, 1)[0], "cymbal v0.18.0");
+test("pinned Cymbal version is v0.19.0", { skip: !exactVersion }, () => {
+  assert.equal(version.stdout.split(/\r?\n/, 1)[0], "cymbal v0.19.0");
 });
 
 test("every registered Cymbal command exposes help", { skip: !exactVersion }, () => {
   const commands = [
     "ls", "structure", "diff", "index", "search", "outline", "show", "refs",
-    "impact", "importers", "impls", "changed", "investigate", "trace", "context", "hook",
+    "impact", "importers", "impls", "changed", "affected-tests", "investigate", "trace", "context", "hook",
   ];
   for (const command of commands) assertSuccess(run([command, "--help"]));
 });
@@ -82,6 +85,8 @@ test("real Cymbal accepts representative adapter arguments", { skip: !exactVersi
     buildImportersArgs({ target: "src/cymbal.ts", limit: 5, format: "json" }),
     buildImplsArgs({ symbol: "ProcessError", limit: 5, format: "json" }),
     buildChangedArgs({ testPath: "qa/", format: "json" }),
+    buildAffectedTestsArgs({ testPath: "qa/", depth: 1, maxEvidence: 0, format: "json" }),
+    buildAffectedTestsArgs({ files: ["src/cymbal.ts"], limit: 3 }),
     buildInvestigateArgs({ symbol: "runCymbal", format: "json" }),
     buildTraceArgs({ symbol: "runCymbal", depth: 1, limit: 5, format: "json" }),
     buildContextArgs({ symbol: "runCymbal", callers: 2, format: "json" }),
@@ -107,6 +112,8 @@ test("leading-dash operands and flag values do not trigger Cymbal options", { sk
     [buildDiffArgs({ symbol: "--help" }), 1, /--help/],
     [buildSearchArgs({ query: "--help", text: true }), 0, /query: "--help"/],
     [buildChangedArgs({ base: "--help" }), 1, /invalid base ref "--help"/],
+    [buildAffectedTestsArgs({ base: "--help" }), 1, /invalid base ref "--help"/],
+    [buildAffectedTestsArgs({ files: ["--help"] }), 0, /missing_file: --help/],
     [buildImplsArgs({ of: "--help", format: "json" }), 1, /symbol not found: --help/],
   ];
   for (const [args, expectedStatus, expected] of commands) {
@@ -124,7 +131,7 @@ test("cymbal search accepts quoted hyphenated symbol queries", { skip: !exactVer
   assert.doesNotMatch(result.stderr, /no such column/);
 });
 
-test("Cymbal v0.18.0 contracts in an isolated repository", { skip: !exactVersion }, async (t) => {
+test("Cymbal v0.19.0 contracts in an isolated repository", { skip: !exactVersion }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pi-cymbal-contract-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const cwd = join(root, "repo");
@@ -251,5 +258,92 @@ test("Cymbal v0.18.0 contracts in an isolated repository", { skip: !exactVersion
     assert.equal(after.references.test_reference_rows, 1);
     assert.equal(after.impact.test_callers, 0);
     assert.equal(after.impact.production_callers, 1);
+  });
+});
+
+test("Cymbal v0.19.0 affected tests, re-exports, and non-Git workspaces", { skip: !exactVersion }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pi-cymbal-v019-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "home");
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, CYMBAL_NO_UPDATE_NOTIFIER: "1" };
+  const write = async (dir, files) => {
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(join(dir, path, ".."), { recursive: true });
+      await writeFile(join(dir, path), content);
+    }
+  };
+  await mkdir(home, { recursive: true });
+
+  const cwd = join(root, "repo");
+  const seed = "export function seed() {\n  return 1;\n}\n";
+  await write(cwd, {
+    "src/seed.ts": seed,
+    "src/index.ts": 'export { seed } from "./seed";\n',
+    "tests/seed.test.ts": 'import { seed } from "../src/index";\nexport function testSeed() {\n  return seed();\n}\n',
+  });
+  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
+    assertSuccess(spawnSync("git", args, { cwd, env, encoding: "utf8" }));
+  }
+  assertSuccess(run(buildIndexArgs({}), { cwd, env }));
+  const json = (args) => {
+    const result = run(args, { cwd, env });
+    assertSuccess(result);
+    return JSON.parse(result.stdout);
+  };
+
+  await t.test("static re-exports count as imports", () => {
+    const importers = json(buildImportersArgs({ target: "src/seed.ts", format: "json" })).results;
+    assert.deepEqual(importers.map((entry) => entry.rel_path), ["src/index.ts"]);
+  });
+
+  await t.test("affected-tests selects a ranked test and the tool maps its status", async () => {
+    await writeFile(join(cwd, "src/seed.ts"), seed.replace("return 1", "return 2"));
+    const payload = json(buildAffectedTestsArgs({ format: "json" })).results;
+    assert.equal(payload.schema_version, 1);
+    assert.ok(["complete", "partial"].includes(payload.status), payload.status);
+    assert.deepEqual(payload.tests.map((entry) => [entry.path, entry.confidence]), [["tests/seed.test.ts", "high"]]);
+
+    clearAvailabilityCache();
+    const pi = { registerTool(tool) { this.tool = tool; } };
+    registerAffectedTestsTool(pi);
+    const runCymbal = async (options) => {
+      const result = run(options.args, { cwd: options.cwd, env });
+      const shaped = { command: `cymbal ${options.args.join(" ")}`, args: options.args, cwd: options.cwd, stdout: result.stdout, stderr: result.stderr, code: result.status };
+      if (result.status !== 0) throw new ProcessError(`cymbal failed (exit ${result.status})`, shaped);
+      return shaped;
+    };
+    const expected = payload.status === "complete" ? "ok" : "partial";
+    for (const format of ["agent", "json"]) {
+      const result = await pi.tool.execute("call-1", { format }, undefined, undefined, { cwd, runCymbal });
+      assert.equal(result.details.status, expected, format);
+    }
+    const files = await pi.tool.execute("call-1", { files: ["README.md"] }, undefined, undefined, { cwd, runCymbal });
+    assert.equal(files.details.status, "unavailable");
+  });
+
+  await t.test("queries from a subdirectory of an indexed non-Git workspace", async () => {
+    const workspace = join(root, "workspace");
+    await write(workspace, { "pkg/lib.ts": "export function workspaceSeed() {\n  return 1;\n}\n" });
+    assertSuccess(run(buildIndexArgs({ path: workspace }), { cwd: workspace, env }));
+    const result = run(buildSearchArgs({ query: "workspaceSeed", exact: true, format: "json" }), { cwd: join(workspace, "pkg"), env });
+    assertSuccess(result);
+    assert.equal(containsSymbol(JSON.parse(result.stdout), "workspaceSeed", "pkg/lib.ts"), true, result.stdout);
+
+    const pi = { registerTool(tool) { this.tool = tool; } };
+    registerShowTool(pi);
+    const runCymbal = async (options) => {
+      const shown = run(options.args, { cwd: options.cwd, env });
+      assertSuccess(shown);
+      return { command: `cymbal ${options.args.join(" ")}`, args: options.args, cwd: options.cwd, stdout: shown.stdout, stderr: shown.stderr, code: shown.status };
+    };
+    const shown = await pi.tool.execute("call-1", { targets: ["pkg/lib.ts"], format: "json" }, undefined, undefined, { cwd: workspace, runCymbal });
+    assert.equal(shown.details.status, "ok");
+    assert.match(JSON.stringify(shown.structuredContent.data), /workspaceSeed/);
+
+    const unindexed = join(root, "unindexed");
+    await mkdir(unindexed, { recursive: true });
+    const missing = run(buildSearchArgs({ query: "workspaceSeed" }), { cwd: unindexed, env });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /no index for this directory/);
   });
 });

@@ -159,6 +159,22 @@ export const ChangedParams = Type.Object({
   resolveScope: ResolveScopeParam,
   format: FormatParam,
 });
+export const AffectedTestsParams = Type.Object({
+  files: Type.Optional(Type.Array(Type.String({ minLength: 1 }), {
+    minItems: 1,
+    maxItems: 32,
+    description: "Changed files to analyze as whole files instead of a git diff. Less precise than diff input. Cannot be combined with staged or base.",
+  })),
+  staged: Type.Optional(Type.Boolean({ description: "Analyze staged changes instead of unstaged changes (the default). Cannot be combined with base or files." })),
+  base: Type.Optional(Type.String({ description: "Diff the working tree against this git ref. Cannot be combined with staged or files." })),
+  depth: Type.Optional(Type.Integer({ minimum: 1, maximum: 5, description: "Maximum dependency depth. Defaults to 2." })),
+  limit: Type.Optional(ResultLimit("Maximum selected test files after ranking. Defaults to 50.")),
+  maxEvidence: Type.Optional(Type.Integer({ minimum: 0, maximum: 100_000, description: "Maximum examined dependency records (0 = unlimited). Defaults to 500." })),
+  maxSymbols: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000, description: "Maximum seed definitions (0 = unlimited). Defaults to 40." })),
+  testPath: Type.Optional(PathValues("Additional test-path patterns (substring or glob with **).")),
+  resolveScope: ResolveScopeParam,
+  format: FormatParam,
+});
 export const ContextParams = Type.Object({
   symbol: Type.String({ description: "Target symbol." }),
   callers: Type.Optional(ResultLimit("Maximum callers to show.")),
@@ -316,6 +332,19 @@ export interface ChangedArgs {
   maxSymbols?: number;
   maxImpact?: number;
   noTests?: boolean;
+  testPath?: string | string[];
+  resolveScope?: "same" | "family" | "all";
+  format?: OutputFormat;
+}
+
+export interface AffectedTestsArgs {
+  files?: string[];
+  staged?: boolean;
+  base?: string;
+  depth?: number;
+  limit?: number;
+  maxEvidence?: number;
+  maxSymbols?: number;
   testPath?: string | string[];
   resolveScope?: "same" | "family" | "all";
   format?: OutputFormat;
@@ -615,6 +644,25 @@ export function buildChangedArgs(params: ChangedArgs): string[] {
   pushRepeatedPaths(args, "--test-path", params.testPath);
   pushResolveScope(args, params.resolveScope);
   return addJson(args, params.format);
+}
+
+export function buildAffectedTestsArgs(params: AffectedTestsArgs): string[] {
+  if (params.staged && params.base) throw new Error("staged cannot be combined with base");
+  if (params.files?.some((file) => !file.trim())) throw new Error("files cannot contain empty paths");
+  const files = boundedOperands("files", params.files ?? [], false);
+  if (files.length && (params.staged || params.base)) throw new Error("files cannot be combined with staged or base");
+  const args = ["affected-tests"];
+  if (params.staged) args.push("--staged");
+  if (params.base) pushString(args, "--base", params.base);
+  pushNumber(args, "--depth", params.depth, 1, 5);
+  pushNumber(args, "--limit", params.limit, 1, 10_000);
+  pushNumber(args, "--max-evidence", params.maxEvidence, 0, 100_000);
+  pushNumber(args, "--max-symbols", params.maxSymbols, 0, 10_000);
+  pushRepeatedPaths(args, "--test-path", params.testPath);
+  pushResolveScope(args, params.resolveScope);
+  addJson(args, params.format);
+  if (files.length) args.push("--", ...files.map(normalizePathArg));
+  return args;
 }
 
 export function buildContextArgs(params: ContextArgs): string[] {

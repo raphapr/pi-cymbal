@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const expectedTools = [
+  "cymbal_affected_tests",
   "cymbal_changed",
   "cymbal_context",
   "cymbal_diff",

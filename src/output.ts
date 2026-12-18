@@ -5,8 +5,52 @@ import {
   truncateHead,
   type TruncationResult,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import type { CymbalResultStatus, OutputFormat, RunCymbalResult } from "./cymbal.js";
 import { writeManagedSpill } from "./spill.js";
+
+type JsonValue = null | boolean | number | string | readonly JsonValue[] | { [key: string]: JsonValue };
+type OutputError = { code: string; message: string };
+
+const STATUSES = ["ok", "partial", "not_found", "empty", "unsupported", "no_repo", "unavailable", "error"] as const;
+
+// One schema for every tool: codemode scripts receive this instead of the model-facing text.
+export const CymbalOutputSchema = Type.Object({
+  status: Type.Union(STATUSES.map((status) => Type.Literal(status)), { description: "Result status. partial means incomplete or advisory output." }),
+  format: Type.Union([Type.Literal("agent"), Type.Literal("json")], { description: "Requested output format." }),
+  command: Type.String({ description: "Cymbal command that ran." }),
+  exitCode: Type.Integer({ description: "Cymbal exit code." }),
+  truncated: Type.Boolean({ description: "True when Cymbal output exceeded the capture limit, so text or data is incomplete." }),
+  text: Type.Optional(Type.String({ description: "Agent-format output, or raw output when JSON could not be parsed. Not cut to the model's output limit." })),
+  data: Type.Optional(Type.Unknown({ description: "Parsed Cymbal JSON for format json. Not cut to the model's output limit." })),
+  fullOutputPath: Type.Optional(Type.String({ description: "File holding the complete output when a single-target call is truncated." })),
+  fullOutputPaths: Type.Optional(Type.Array(Type.String(), { description: "Batch calls: files holding the complete output of each truncated target." })),
+  diagnostics: Type.Optional(Type.Array(Type.String())),
+  suggestions: Type.Optional(Type.Array(Type.String())),
+  error: Type.Optional(Type.Object({ code: Type.String(), message: Type.String() })),
+});
+
+export type CymbalStructuredOutput = {
+  status: CymbalResultStatus;
+  format: OutputFormat;
+  command: string;
+  exitCode: number;
+  truncated: boolean;
+  text?: string;
+  data?: JsonValue;
+  fullOutputPath?: string;
+  fullOutputPaths?: string[];
+  diagnostics?: string[];
+  suggestions?: string[];
+  error?: OutputError;
+};
+
+interface FormattedJson {
+  text: string;
+  parsed: boolean;
+  data?: JsonValue;
+  error?: OutputError;
+}
 
 export interface FormatCymbalOutputOptions {
   result: RunCymbalResult;
@@ -41,6 +85,7 @@ export interface CymbalOutputDetails {
 export interface CymbalToolResult {
   content: Array<{ type: "text"; text: string }>;
   details: CymbalOutputDetails;
+  structuredContent: CymbalStructuredOutput;
 }
 
 export interface CymbalBatchItem {
@@ -159,7 +204,7 @@ async function serializeEnvelope(
   return MINIMUM_JSON_ENVELOPE;
 }
 
-async function formatJson(options: FormatCymbalOutputOptions, details: CymbalOutputDetails, maxBytes: number, maxLines: number): Promise<string> {
+async function formatJson(options: FormatCymbalOutputOptions, details: CymbalOutputDetails, maxBytes: number, maxLines: number): Promise<FormattedJson> {
   validateBudget(maxBytes, maxLines);
 
   if (options.result.stdoutTruncated) {
@@ -178,10 +223,10 @@ async function formatJson(options: FormatCymbalOutputOptions, details: CymbalOut
       preview: options.result.stdout,
     };
     if (details.fullOutputPath) envelope.fullOutputPath = details.fullOutputPath;
-    return await serializeEnvelope(envelope, details, maxBytes, maxLines, options.result.stdout);
+    return { text: await serializeEnvelope(envelope, details, maxBytes, maxLines, options.result.stdout), parsed: false, error };
   }
 
-  let parsed: unknown;
+  let parsed: JsonValue;
   try {
     parsed = JSON.parse(options.result.stdout);
   } catch {
@@ -192,34 +237,36 @@ async function formatJson(options: FormatCymbalOutputOptions, details: CymbalOut
     details.status = "error";
     details.parsedJson = false;
     details.error = error;
-    return await serializeEnvelope(
+    const text = await serializeEnvelope(
       { results: {}, status: "error", error, preview: options.result.stdout },
       details,
       maxBytes,
       maxLines,
       options.result.stdout,
     );
+    return { text, parsed: false, error };
   }
 
   details.parsedJson = true;
   const pretty = JSON.stringify(parsed, null, 2);
-  if (fits(pretty, maxBytes, maxLines)) return pretty;
+  if (fits(pretty, maxBytes, maxLines)) return { text: pretty, parsed: true, data: parsed };
 
+  // Only the model's view is cut: keep Cymbal's status, as agent format does; scripts still get the full data.
   details.fullOutputPath = await writeManagedSpill(pretty, "output.json");
-  details.status = "partial";
   details.truncated = true;
   const error = {
     code: "cymbal_json_output_limited",
-    message: "Cymbal JSON exceeded the final output limit.",
+    message: "Cymbal JSON exceeded the final output limit. The preview is cut; fullOutputPath holds the complete JSON.",
   };
   details.error = error;
-  return await serializeEnvelope(
-    { results: {}, status: "partial", error, preview: truncateHead(pretty, { maxBytes, maxLines }).content, fullOutputPath: details.fullOutputPath },
+  const text = await serializeEnvelope(
+    { results: {}, status: details.status, error, preview: truncateHead(pretty, { maxBytes, maxLines }).content, fullOutputPath: details.fullOutputPath },
     details,
     maxBytes,
     maxLines,
     pretty,
   );
+  return { text, parsed: true, data: parsed };
 }
 
 async function formatAgent(options: FormatCymbalOutputOptions, details: CymbalOutputDetails, maxBytes: number, maxLines: number): Promise<string> {
@@ -242,14 +289,33 @@ async function formatAgent(options: FormatCymbalOutputOptions, details: CymbalOu
   return fits(combined, maxBytes, maxLines) ? combined : truncateHead(marker, { maxBytes, maxLines }).content;
 }
 
+function structuredOutput(result: RunCymbalResult, format: OutputFormat, baseStatus: CymbalResultStatus, json?: FormattedJson): CymbalStructuredOutput {
+  const truncated = result.stdoutTruncated === true;
+  let status = baseStatus;
+  if (json?.error) status = truncated ? "partial" : "error";
+  else if (truncated && status === "ok") status = "partial";
+
+  const output: CymbalStructuredOutput = { status, format, command: result.command, exitCode: result.code, truncated };
+  if (json?.parsed) output.data = json.data;
+  else output.text = result.stdout;
+  if (truncated && result.stdoutPath) output.fullOutputPath = result.stdoutPath;
+  if (result.diagnostics?.length) output.diagnostics = [...result.diagnostics];
+  if (result.suggestions?.length) output.suggestions = [...result.suggestions];
+  if (json?.error) output.error = json.error;
+  return output;
+}
+
 export async function formatCymbalOutput(options: FormatCymbalOutputOptions): Promise<CymbalToolResult> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
   const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
   const details = baseDetails(options.result, options.format);
-  const visible = options.format === "json"
-    ? await formatJson(options, details, maxBytes, maxLines)
-    : await formatAgent(options, details, maxBytes, maxLines);
-  return { content: [{ type: "text", text: visible }], details };
+  const baseStatus = details.status;
+  if (options.format === "json") {
+    const json = await formatJson(options, details, maxBytes, maxLines);
+    return { content: [{ type: "text", text: json.text }], details, structuredContent: structuredOutput(options.result, "json", baseStatus, json) };
+  }
+  const visible = await formatAgent(options, details, maxBytes, maxLines);
+  return { content: [{ type: "text", text: visible }], details, structuredContent: structuredOutput(options.result, "agent", baseStatus) };
 }
 
 function aggregateStatus(statuses: CymbalResultStatus[]): CymbalResultStatus {
@@ -258,6 +324,14 @@ function aggregateStatus(statuses: CymbalResultStatus[]): CymbalResultStatus {
     if (statuses.every((candidate) => candidate === status)) return status;
   }
   return "partial";
+}
+
+// The combined batch result has no capture of its own, so point scripts at each truncated target's spill file.
+function setBatchTruncation(output: CymbalStructuredOutput, items: CymbalOutputDetails[]): void {
+  const truncated = items.filter((details) => details.truncated);
+  output.truncated = truncated.length > 0;
+  const paths = truncated.map((details) => details.fullOutputPath).filter((path): path is string => Boolean(path));
+  if (paths.length) output.fullOutputPaths = paths;
 }
 
 function batchCommand(item: CymbalBatchItem, index: number): BatchCommand {
@@ -310,6 +384,7 @@ export async function formatCymbalBatch(options: FormatCymbalBatchOptions): Prom
     const aggregate = await formatCymbalOutput({ result: synthetic, format: "agent", maxBytes, maxLines });
     aggregate.details.results = itemDetails;
     aggregate.details.commands = commands;
+    setBatchTruncation(aggregate.structuredContent, itemDetails);
     return aggregate;
   }
 
@@ -366,5 +441,6 @@ export async function formatCymbalBatch(options: FormatCymbalBatchOptions): Prom
   const formatted = await formatCymbalOutput({ result: synthetic, format: "json", maxBytes, maxLines });
   formatted.details.results = entries.map((entry) => entry.details);
   formatted.details.commands = commands;
+  setBatchTruncation(formatted.structuredContent, entries.map((entry) => entry.details));
   return formatted;
 }

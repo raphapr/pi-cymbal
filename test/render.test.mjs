@@ -20,7 +20,7 @@ function renderedStatus(status, context = {}) {
   return { text: component.render(200).join("\n"), slots };
 }
 
-for (const status of ["partial", "empty", "unsupported"]) {
+for (const status of ["partial", "empty", "unsupported", "unavailable"]) {
   test(`renderer displays ${status} as a warning`, () => {
     const result = renderedStatus(status);
     assert.match(result.text, /^! /);
