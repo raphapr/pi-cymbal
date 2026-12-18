@@ -302,6 +302,32 @@ test("cymbal_show rejects a single-element no-repo absolute JSON targets array",
   }
 });
 
+test("cymbal_show lets Cymbal resolve JSON targets in a non-Git workspace", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "pi-cymbal-workspace-"));
+  await mkdir(join(workspace, "pkg"), { recursive: true });
+  await writeFile(join(workspace, "pkg", "lib.ts"), "export {};\n", "utf8");
+  const pi = { registerTool(tool) { this.tool = tool; } };
+  const calls = [];
+
+  try {
+    registerShowTool(pi);
+    for (const targets of [["pkg/lib.ts"], ["pkg/lib.ts", join(workspace, "pkg", "lib.ts")]]) {
+      const result = await pi.tool.execute("call-1", { targets, format: "json" }, undefined, undefined, {
+        cwd: workspace,
+        runCymbal: async (options) => {
+          calls.push(options);
+          return { command: "cymbal show", args: options.args, cwd: options.cwd, stdout: "{\"results\":{}}", stderr: "", code: 0 };
+        },
+      });
+      assert.equal(result.details.status, "ok");
+    }
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((call) => call.cwd === workspace));
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("cymbal_show rejects no-repo absolute JSON targets", async () => {
   const repo = await makeRepo("pi-cymbal-show-");
   const outside = await mkdtemp(join(tmpdir(), "pi-cymbal-norepo-"));

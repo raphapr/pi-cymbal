@@ -1,7 +1,7 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { OutputFormat } from "../cymbal.js";
+import type { OutputFormat, RunCymbalResult } from "../cymbal.js";
 import { runCymbal } from "../cymbal.js";
-import { formatCymbalOutput } from "../output.js";
+import { CymbalOutputSchema, formatCymbalOutput } from "../output.js";
 import { ReadOnlyAnnotations } from "../params.js";
 import { cymbalToolRenderers } from "../render.js";
 import { ensureCommandAvailable, unsupportedCommandResult, UnsupportedCymbalCommandError } from "./optional.js";
@@ -27,6 +27,7 @@ export interface CymbalToolSpec<Params extends { format?: OutputFormat }> {
   recoverTarget?: (params: Params, args: string[]) => string | undefined;
   availabilityCommand?: string;
   outputFormat?: (params: Params) => OutputFormat;
+  normalizeResult?: (result: RunCymbalResult, format: OutputFormat) => RunCymbalResult;
   mutatesLocalState?: boolean;
   promptSnippet: string;
   promptGuidelines: string[];
@@ -39,6 +40,7 @@ export function registerCymbalTool<Params extends { format?: OutputFormat }>(pi:
       label: spec.label,
       description: spec.description,
       parameters: spec.parameters as never,
+      outputSchema: CymbalOutputSchema,
       promptSnippet: spec.promptSnippet,
       promptGuidelines: spec.promptGuidelines,
       annotations: spec.mutatesLocalState ? undefined : ReadOnlyAnnotations,
@@ -57,7 +59,10 @@ export function registerCymbalTool<Params extends { format?: OutputFormat }>(pi:
           }
         }
         try {
-          const result = normalizeEmptyCymbalNotFound(await runner({ cwd: run.cwd, args, signal }), format);
+          const raw = await runner({ cwd: run.cwd, args, signal });
+          // Tool-specific parsing first: generic phrase matching misreads paths like "file not found.test.ts".
+          const normalized = spec.normalizeResult?.(raw, format);
+          const result = normalized?.status ? normalized : normalizeEmptyCymbalNotFound(raw, format);
           return await formatCymbalOutput({ result, format });
         } catch (error) {
           const recovered = recoverCymbalNotFound(error, {

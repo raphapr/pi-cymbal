@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import extension from "../src/index.ts";
+import { CymbalOutputSchema } from "../src/output.ts";
 
 test("extension registers expected tools and command", () => {
   const tools = [];
@@ -15,6 +16,7 @@ test("extension registers expected tools and command", () => {
   extension(pi);
 
   assert.deepEqual(tools.sort(), [
+    "cymbal_affected_tests",
     "cymbal_changed",
     "cymbal_context",
     "cymbal_diff",
@@ -73,6 +75,21 @@ test("all cymbal tools define compact renderers", () => {
   for (const tool of tools) {
     assert.equal(typeof tool.renderCall, "function", `${tool.name} missing renderCall`);
     assert.equal(typeof tool.renderResult, "function", `${tool.name} missing renderResult`);
+  }
+});
+
+test("every cymbal tool declares the shared output schema", () => {
+  const tools = [];
+  const pi = {
+    registerTool(tool) { tools.push(tool); },
+    registerCommand() {},
+    on() {},
+  };
+
+  extension(pi);
+
+  for (const tool of tools) {
+    assert.equal(tool.outputSchema, CymbalOutputSchema, `${tool.name} missing outputSchema`);
   }
 });
 

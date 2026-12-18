@@ -14,13 +14,15 @@ Pi has file and shell tools. `pi-cymbal` adds Cymbal tools so agents can inspect
 - Searches symbols and text through Cymbal's index.
 - Reads symbols, files, and line ranges with `cymbal_show`.
 - Inspects references, impacts, imports, implementations, and symbol diffs.
+- Picks ranked, explained tests for a change.
+- Returns structured results to codemode scripts.
 - Runs Cymbal nudges before eligible `bash`, `grep`, `find`, and `read` calls.
 - Leaves original tool calls unchanged.
 
 ## Requirements
 
 - Pi on Node.js `>=22.19.0`
-- Cymbal `v0.18.0`. CI pins this version for the documented tool and flag surface. Other versions may expose a different command contract.
+- Cymbal `v0.19.0`. CI pins this version for the documented tool and flag surface. Other versions may expose a different command contract.
 - Cymbal binary on `PATH`, or `CYMBAL_BIN` set
 
 ```sh
@@ -73,6 +75,7 @@ Find references to registerCymbalHooks with Cymbal.
 | Import relationships           | `cymbal_importers`                | `cymbal importers <file-or-package>` |
 | Implementation relationships   | `cymbal_impls`                    | `cymbal impls <symbol>`              |
 | Diff-scoped impact             | `cymbal_changed`                  | `cymbal changed`                     |
+| Tests affected by a change     | `cymbal_affected_tests`           | `cymbal affected-tests [file ...]`   |
 | Symbol diff                    | `cymbal_diff`                     | `cymbal diff <symbol> [base]`        |
 | Explicit index refresh         | `cymbal_index`                    | `cymbal index [path]`                |
 | Guided investigation           | `cymbal_investigate`              | `cymbal investigate <symbol>`        |
@@ -116,11 +119,17 @@ Use `cymbal_refs`, `cymbal_impact`, `cymbal_importers`, and `cymbal_impls` befor
 
 Use `cymbal_changed` to see the changed symbols of your current git diff plus their references and transitive impact in one call, before refactors or PRs. Scope it with `staged` (staged changes) or `base` (diff against a git ref); the two cannot be combined. Tune the blast radius with `depth`, `limit`, `maxSymbols`, `maxImpact`, `noTests`, `testPath`, and `resolveScope`.
 
+### Pick tests for a change
+
+Use `cymbal_affected_tests` to rank the test files a change likely affects. It reads only unstaged changes by default, so after `git add` pass `staged: true` or `base: "HEAD"`. Use `staged`, `base`, or `files` instead of the default; `files` analyzes whole files, so it is less precise, and none of the three combine. Each test lists its dependency evidence and a `high`, `medium`, or `low` confidence. Tune the search with `depth`, `limit`, `maxEvidence`, `maxSymbols`, `testPath`, and `resolveScope`.
+
+The selection is advisory: it does not prove that other tests are safe to skip. Cymbal exits 0 for every selection, so pi-cymbal reads the reported status instead: `complete` shows as `ok`, while `partial` and `unavailable` show as warnings, meaning you should run the full suite too. Unknown or missing statuses also show as `partial`. JSON output is often larger than the model's output limit; the model then sees a preview and a `fullOutputPath`, with the selection status unchanged. Validated languages are Go, JavaScript, TypeScript, TSX, and Python. See the [Cymbal v0.19.0 release notes](https://github.com/1broseidon/cymbal/releases/tag/v0.19.0).
+
 ### Cross-language and blast-radius params
 
-- `resolveScope` (`same` | `family` | `all`, default `family`) on `cymbal_impact`, `cymbal_trace`, `cymbal_investigate`, and `cymbal_changed` constrains cross-language name resolution.
+- `resolveScope` (`same` | `family` | `all`, default `family`) on `cymbal_impact`, `cymbal_trace`, `cymbal_investigate`, `cymbal_changed`, and `cymbal_affected_tests` constrains cross-language name resolution.
 - `noTests` on `cymbal_impact` and `cymbal_changed` excludes callers in test files from the impact set. Impact graphs also hide test callers but retain reachable production callers through indirect edges.
-- `testPath` on these tools adds test-path patterns to the built-in conventions, for example `{"testPath": ["qa/", "**/*_it.go"]}`. Patterns use substring or glob-with-`**` matching, without brace expansion. They affect production/test splits and reference counts even without `noTests`.
+- `testPath` on `cymbal_impact`, `cymbal_changed`, and `cymbal_affected_tests` adds test-path patterns to the built-in conventions, for example `{"testPath": ["qa/", "**/*_it.go"]}`. Patterns use substring or glob-with-`**` matching, without brace expansion. They affect production/test splits and reference counts even without `noTests`.
 - `includeUnresolved` keeps unresolved targets that are otherwise filtered out: on `cymbal_trace` it affects text, JSON, and graph output; on `cymbal_impact` it adds unresolved nodes to the graph output.
 - `graph`, `graphFormat` (`mermaid` | `dot` | `json`), and `graphLimit` on `cymbal_impact` and `cymbal_trace` render call graphs, matching `cymbal_importers` and `cymbal_impls`.
 
@@ -192,9 +201,11 @@ Runtime changes last until the next session and do not modify either configurati
 
 ## Paths and Repos
 
-pi-cymbal relies on Cymbal's Git repo auto-detection.
+pi-cymbal relies on Cymbal's repo and index auto-detection and never passes `--db`.
 
-For non-Git directories, use Pi file tools such as `find`, `grep`, `ls`, and `read`.
+Inside a Git repository, Cymbal finds the repo index on its own. Outside Git, index the workspace root once with `cymbal_index` (`path` set to the root). Since Cymbal v0.19.0, queries from that root or any subdirectory use its index, including `cymbal_show` JSON batches run from inside the workspace. JS/TS `export ... from` re-exports also count as imports, so barrel files show up in `cymbal_importers`.
+
+For non-Git directories you have not indexed, use Pi file tools such as `find`, `grep`, `ls`, and `read`.
 
 ## Output
 
@@ -208,13 +219,38 @@ Use cymbal_search with format json to find registerCymbalHooks.
 
 Large outputs use bounded in-memory previews. Tool details include a session-managed temp-file path with the full output. Pi removes managed spill files on session shutdown. Cancellation terminates the Cymbal process tree before returning control.
 
+### Structured output for scripts
+
+Every tool declares an output schema, so codemode scripts get an object instead of text:
+
+```ts
+{ status, format, command, exitCode, truncated, text?, data?, fullOutputPath?, fullOutputPaths?, diagnostics?, suggestions?, error? }
+```
+
+With `format: "json"`, `data` holds the parsed Cymbal JSON. Otherwise `text` holds the agent-format output. Neither is cut to the model's output limit. `truncated` is `true` only when Cymbal's output exceeded the 1 MiB capture limit. `data` is then missing and `fullOutputPath` points to the complete output; batch calls (`cymbal_show` `targets`, `cymbal_outline` with several files) list one path per truncated target in `fullOutputPaths`.
+
+Check `status` and `data` before reading results:
+
+```js
+const r = await tools.cymbal_affected_tests({ base: "main", format: "json" });
+const tests = r.data?.results?.tests;
+if (r.status !== "ok" || r.truncated || !tests) {
+  return {
+    runFullSuite: true,
+    status: r.status,
+    fullOutputPath: r.fullOutputPath,
+  };
+}
+return tests.filter((t) => t.confidence === "high").map((t) => t.path);
+```
+
 ## Development
 
 ```fish
 npm install
 npm run validate
 
-# Require the real pinned CLI smoke locally when Cymbal v0.18.0 is installed
+# Require the real pinned CLI smoke locally when Cymbal v0.19.0 is installed
 env REQUIRE_CYMBAL=1 CYMBAL_BIN=(command -v cymbal) \
   node --import tsx --test test/cli-smoke.test.mjs
 ```

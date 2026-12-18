@@ -3,6 +3,7 @@ import { loadCymbalConfig } from "./config.js";
 import { abortCymbalSession, startCymbalSession, waitForCymbalOperations } from "./cymbal.js";
 import { registerCymbalHooks, type HookContext } from "./hooks.js";
 import { cleanupSpills, startSpillSession, stopSpillSession, waitForSpillFinalizers } from "./spill.js";
+import { registerAffectedTestsTool } from "./tools/affected-tests.js";
 import { registerChangedTool } from "./tools/changed.js";
 import { registerDiffTool } from "./tools/diff.js";
 import { registerImpactTool } from "./tools/impact.js";
@@ -30,6 +31,7 @@ export default function cymbalExtension(pi: ExtensionAPI): void {
   registerImportersTool(pi);
   registerImplsTool(pi);
   registerChangedTool(pi);
+  registerAffectedTestsTool(pi);
   registerOptionalTools(pi);
   const hooks = registerCymbalHooks(pi);
 

@@ -1,6 +1,6 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { runCymbal, type OutputFormat, type RunCymbalResult } from "../cymbal.js";
-import { formatCymbalBatch, formatCymbalOutput, type CymbalBatchItem } from "../output.js";
+import { CymbalOutputSchema, formatCymbalBatch, formatCymbalOutput, type CymbalBatchItem } from "../output.js";
 import { buildOutlineArgs, OutlineParams, ReadOnlyAnnotations, type OutlineArgs } from "../params.js";
 import { cymbalToolRenderers } from "../render.js";
 import type { ToolContext } from "./common.js";
@@ -52,6 +52,7 @@ export function registerOutlineTool(pi: ExtensionAPI): void {
       label: "Cymbal Outline",
       description: "Inspect symbols defined in one or more files with Cymbal using `cymbal outline`.",
       parameters: OutlineParams,
+      outputSchema: CymbalOutputSchema,
       promptSnippet: "cymbal_outline: Inspect file structure with Cymbal before reading full files.",
       promptGuidelines: ["Use cymbal_outline before reading a whole local code file when file structure is enough."],
       annotations: ReadOnlyAnnotations,

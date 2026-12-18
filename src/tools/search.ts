@@ -1,6 +1,6 @@
 import { defineTool, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isNoRepoDetected, ProcessError, runCymbal, type RunCymbalResult } from "../cymbal.js";
-import { formatCymbalOutput } from "../output.js";
+import { CymbalOutputSchema, formatCymbalOutput } from "../output.js";
 import { buildSearchArgs, ReadOnlyAnnotations, SearchParams, type SearchArgs } from "../params.js";
 import { cymbalToolRenderers } from "../render.js";
 import { resolvePathFilterRun, type RepoRootFs } from "./path.js";
@@ -57,6 +57,7 @@ export function registerSearchTool(pi: ExtensionAPI): void {
       label: "Cymbal Search",
       description: "Search symbols or full text with Cymbal using `cymbal search`.",
       parameters: SearchParams,
+      outputSchema: CymbalOutputSchema,
       promptSnippet: "cymbal_search: Search symbols or text with Cymbal. Prefer before broad grep for local code.",
       promptGuidelines: ["Use cymbal_search before broad local grep when looking for symbols or text in a repository."],
       annotations: ReadOnlyAnnotations,

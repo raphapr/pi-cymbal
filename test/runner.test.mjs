@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { abortCymbalSession, runCymbal, runProcess, startCymbalSession, waitForCymbalOperations } from "../src/cymbal.ts";
+import { abortCymbalSession, isNoRepoDetected, runCymbal, runProcess, startCymbalSession, waitForCymbalOperations } from "../src/cymbal.ts";
 import { cleanupSpills } from "../src/spill.ts";
 
 async function waitUntil(check, message, timeoutMs = 2_000) {
@@ -307,6 +307,12 @@ test("session cancellation aborts and awaits an active non-hook Cymbal operation
   }
 });
 
+test("isNoRepoDetected recognizes the v0.19.0 missing-index error", () => {
+  const stderr = "Error: no index for this directory: not inside a git repository and no parent directory is indexed; run 'cymbal index <path>'";
+  assert.equal(isNoRepoDetected({ stdout: "", stderr }), true);
+  assert.equal(isNoRepoDetected({ stdout: "", stderr: "Error: symbol not found: x" }), false);
+});
+
 test("runCymbal explains the Git repository requirement when Cymbal cannot detect a repo", async () => {
   const original = process.env.CYMBAL_BIN;
   const cwd = await mkdtemp(join(tmpdir(), "pi-cymbal-non-git-"));
@@ -322,9 +328,10 @@ test("runCymbal explains the Git repository requirement when Cymbal cannot detec
         cwd,
       }),
       (error) => {
-        assert.match(error.message, /pi-cymbal requires the current working directory to be inside a Git repository/);
+        assert.match(error.message, /pi-cymbal requires the current working directory to be inside a Git repository or an indexed workspace/);
         assert.match(error.message, new RegExp(`Current cwd: ${cwd.replaceAll("/", "\\/")}`));
-        assert.match(error.message, /Use local file tools for non-Git directories/);
+        assert.match(error.message, /index the workspace root with cymbal_index first/);
+        assert.match(error.message, /use local file tools for non-Git directories/);
         assert.equal(error.result.code, 1);
         return true;
       },
@@ -333,5 +340,31 @@ test("runCymbal explains the Git repository requirement when Cymbal cannot detec
     if (original === undefined) delete process.env.CYMBAL_BIN;
     else process.env.CYMBAL_BIN = original;
     await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("runCymbal bounds stdout and stderr in failure messages", async () => {
+  const original = process.env.CYMBAL_BIN;
+  process.env.CYMBAL_BIN = process.execPath;
+  try {
+    await assert.rejects(
+      () => runCymbal({
+        args: ["-e", "process.stdout.write('o'.repeat(200000));process.stderr.write('e\\n'.repeat(50000));process.exit(2);"],
+        cwd: process.cwd(),
+        captureMaxBytes: 60_000,
+      }),
+      (error) => {
+        assert.match(error.message, /failed \(exit 2\)/);
+        assert.ok(Buffer.byteLength(error.message) < 60_000, `message is ${Buffer.byteLength(error.message)} bytes`);
+        assert.equal((error.message.match(/\[Truncated: showing /g) ?? []).length, 2);
+        assert.match(error.message, /Full stdout: /);
+        assert.match(error.message, /Full stderr: /);
+        return true;
+      },
+    );
+  } finally {
+    if (original === undefined) delete process.env.CYMBAL_BIN;
+    else process.env.CYMBAL_BIN = original;
+    await cleanupSpills();
   }
 });

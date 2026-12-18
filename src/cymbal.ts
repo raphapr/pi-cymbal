@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, truncateHead } from "@earendil-works/pi-coding-agent";
 import {
   createBoundedCapture,
   DEFAULT_CAPTURE_MAX_BYTES,
@@ -50,7 +51,7 @@ export interface RunCymbalOptions {
   captureMaxBytes?: number;
 }
 
-export type CymbalResultStatus = "ok" | "not_found" | "unsupported" | "no_repo" | "error" | "partial" | "empty";
+export type CymbalResultStatus = "ok" | "not_found" | "unsupported" | "no_repo" | "error" | "partial" | "empty" | "unavailable";
 
 export interface RunCymbalResult {
   command: string;
@@ -171,17 +172,28 @@ export function missingCymbalMessage(): string {
   ].join("\n");
 }
 
+// Pi sends thrown tool errors to the model as is, so bound each stream; the spill paths keep the full text.
+function errorPreview(text: string): string {
+  const maxBytes = DEFAULT_MAX_BYTES / 2;
+  const truncation = truncateHead(text, { maxBytes, maxLines: DEFAULT_MAX_LINES / 2 });
+  if (!truncation.truncated) return text;
+  // truncateHead returns nothing when the first line alone is over the limit.
+  const content = truncation.firstLineExceedsLimit ? Buffer.from(text).subarray(0, maxBytes).toString() : truncation.content;
+  return `${content}\n[Truncated: showing ${formatSize(Buffer.byteLength(content))} of ${formatSize(truncation.totalBytes)}]`;
+}
+
 export function isNoRepoDetected(result: Pick<RunCymbalResult, "stderr" | "stdout">): boolean {
   const output = `${result.stderr}\n${result.stdout}`;
-  return output.includes("not inside a git repository") || output.includes("no repo detected");
+  return output.includes("not inside a git repository") || output.includes("no repo detected") || output.includes("no index for this directory");
 }
 
 export function noRepoDetectedMessage(result: Pick<RunCymbalResult, "cwd">): string {
   return [
-    "pi-cymbal requires the current working directory to be inside a Git repository.",
+    "pi-cymbal requires the current working directory to be inside a Git repository or an indexed workspace.",
     `Current cwd: ${result.cwd}`,
-    "This extension intentionally relies on Cymbal's Git repo auto-detection and does not pass --db.",
-    "Use local file tools for non-Git directories, or run Pi from inside a Git repository.",
+    "This extension relies on Cymbal's repo and index auto-detection and does not pass --db.",
+    "To use Cymbal outside Git, index the workspace root with cymbal_index first; queries from its subdirectories then find that index.",
+    "Otherwise use local file tools for non-Git directories, or run Pi from inside a Git repository.",
   ].join("\n");
 }
 
@@ -457,8 +469,8 @@ async function executeCymbal(options: RunCymbalOptions): Promise<RunCymbalResult
       }
       const text = [
         `${error.result.command} failed (exit ${error.result.code}).`,
-        error.result.stdout ? `stdout:\n${error.result.stdout}` : undefined,
-        error.result.stderr ? `stderr:\n${error.result.stderr}` : undefined,
+        error.result.stdout ? `stdout:\n${errorPreview(error.result.stdout)}` : undefined,
+        error.result.stderr ? `stderr:\n${errorPreview(error.result.stderr)}` : undefined,
         error.result.stdoutPath ? `Full stdout: ${error.result.stdoutPath}` : undefined,
         error.result.stderrPath ? `Full stderr: ${error.result.stderrPath}` : undefined,
       ]
